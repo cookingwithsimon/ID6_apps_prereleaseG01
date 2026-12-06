@@ -264,9 +264,16 @@ class HudBoostTest(unittest.TestCase):
         return rest[i:i + 3]
 
     def test_picture_live_boost(self):
-        out, frames, reads, pics = self.run_picture("--seconds", "3")
+        out, frames, reads, pics = self.run_picture("--seconds", "6")     # opening the window takes ~3 s
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertEqual(frames, [])                  # the picture core owns the cluster link
+        # hudpic_ric: the junction-view window (PiP 02000000) re-sent about every 0.3 s, client 0x7E01,
+        # and the factory clear at the end
+        self.assertTrue(all((f[0], f[2]) == (0xB006, 0x7E01) for f in frames))
+        pips = [f for f in frames if f[1] == 3 and f[4][4:9] == bytes.fromhex("0200000002")]
+        self.assertTrue(pips)
+        positions = [f for f in frames if f[1] == 9 and f[4][4:9] == bytes.fromhex("1e0000001e")]
+        self.assertGreaterEqual(len(positions), 4, [hex(f[1]) for f in frames])     # kept open
+        self.assertEqual([f[1] for f in frames][-6:], [0x0009, 0x0009, 0x0009, 0x000C, 0x0004, 0x0009])
         self.assertIn("hudpic: open 800x480 (1)", out.stdout)
         self.assertIn("BOOST 11.4   psi  peak 11.4", out.stdout)
         self.assertEqual(out.stdout.splitlines()[-2:], ["hudpic: close", "Done."])
@@ -281,15 +288,16 @@ class HudBoostTest(unittest.TestCase):
     def test_picture_stands_aside(self):
         global MODES
         saved = MODES
-        MODES = [(1.5, 4), (4.5, 1), (99, 4)]      # COMFORT, then SPORT for 3 s, then COMFORT
+        MODES = [(1.5, 4), (6.5, 1), (99, 4)]      # COMFORT, then SPORT for 5 s, then COMFORT
         try:
-            out, frames, reads, pics = self.run_picture("--auto", "--seconds", "7")
+            out, frames, reads, pics = self.run_picture("--auto", "--seconds", "10")
         finally:
             MODES = saved
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertEqual(frames, [])
         lines = out.stdout.splitlines()
         self.assertEqual(sum(1 for l in lines if l.startswith("hudpic: open")), 1, out.stdout)
+        # nothing to the cluster before SPORT, the factory clear when COMFORT returns
+        self.assertEqual([f[1] for f in frames][-6:], [0x0009, 0x0009, 0x0009, 0x000C, 0x0004, 0x0009])
         self.assertIn("HUD picture closed (not a sport mode).", lines)
         self.assertTrue(pics)
 

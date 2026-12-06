@@ -34,6 +34,7 @@
 #include "hud_boost_frames.h"
 #include "hud_gauge.h"
 #include "hudpic.h"
+#include "hudpic_ric.h"
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
@@ -65,6 +66,7 @@
 #define BAR_COLS (ICON_W - 2 * ICON_EDGE)
 #define PIC_W 800            /* the factory junction-view picture, head-unit display 2 */
 #define PIC_H 480
+#define PIC_TICK_MS 100     /* hudpic_ric_tick wants 10 calls a second (0.3 s factory refresh) */
 
 enum { TICK_MS = 200, REFRESH_MS = 5000, KOMBI_TIMEOUT_MS = 1000, GW_TIMEOUT_MS = 500,
        GW_RETRY_MS = 3000, KOMBI_RETRY_MS = 3000, AMBIENT_EVERY_MS = 1000, AMBIENT_FRESH_MS = 2500,
@@ -843,6 +845,12 @@ static unsigned number(const char *s, unsigned lo, unsigned hi) {
     return (unsigned)n;
 }
 
+/* The junction-view window first (factory clear), then our layer and window. */
+static void pic_shut(void) {
+    hudpic_ric_close();
+    hudpic_close();
+}
+
 /* --area X,Y,W,H inside the 800x480 picture */
 static int parse_area(const char *s, int *a) {
     int k;
@@ -886,7 +894,7 @@ int main(int argc, char **argv) {
     int picture = 0, area[4] = {0, 0, PIC_W, PIC_H}, min_tenths = -100, pic_open = 0;
     int drawn = 0, drawn_tenths = 0, drawn_peak = 0, drawn_ok = 0, peak = -10000;
     unsigned hold_ms = 5000;
-    uint64_t peak_at = 0;
+    uint64_t peak_at = 0, read_at = 0;
     struct hud_gauge *gauge = 0;
     char shown[48] = "";
     int last_tenths = 0;
@@ -987,7 +995,7 @@ int main(int argc, char **argv) {
             if (!aside && nav_check && nav_ended_at && t0 - nav_ended_at < NAV_RESUME_MS) aside = "factory nav just finished";
             if (aside) {
                 if (pic_open) {
-                    hudpic_close();              /* hand the window and the HUD back */
+                    pic_shut();                  /* hand the window and the HUD back */
                     pic_open = 0;
                     printf("HUD picture closed (%s).\n", aside);
                 }
@@ -1008,11 +1016,36 @@ int main(int argc, char **argv) {
                     pause_ms(KOMBI_RETRY_MS);
                     continue;
                 }
+                hud_gauge_clear(hudpic_buffer(), hudpic_stride(), PIC_W, PIC_H);
+                hudpic_post();                   /* black, not the last picture, while the window opens */
+                rc = hudpic_ric_open(kombi_ip, kombi_port, "BOOST");
+                if (rc) {
+                    hudpic_close();
+                    if (rc > 0) { printf("Stopping: the cluster refused the junction-view window (%04x).\n", (unsigned)rc); return 1; }
+                    printf("Cluster %s:%u not reachable, retrying in 3 s\n", kombi_ip, kombi_port);
+                    pause_ms(KOMBI_RETRY_MS);
+                    continue;
+                }
                 pic_open = 1;
                 drawn = 0;
-                hud_gauge_clear(hudpic_buffer(), hudpic_stride(), PIC_W, PIC_H);
+                read_at = 0;
                 printf(auto_mode ? "HUD picture open (sport mode).\n" : "HUD picture open. Ctrl+C to stop.\n");
             }
+            rc = hudpic_ric_tick();              /* keeps the window open: 10 times a second */
+            if (rc > 0) { printf("Stopping: the cluster refused an update (%04x).\n", (unsigned)rc); break; }
+            if (rc < 0) {
+                printf("Lost the cluster connection, reopening in 3 s\n");
+                pic_shut();
+                pic_open = 0;
+                pause_ms(KOMBI_RETRY_MS);
+                continue;
+            }
+            if (read_at && t0 - read_at < TICK_MS) {    /* boost and the picture 5 times a second */
+                uint64_t spent = now_ms() - t0;
+                if (spent < PIC_TICK_MS) pause_ms((unsigned)(PIC_TICK_MS - spent));
+                continue;
+            }
+            read_at = t0;
             tenths = demo ? (ok = 1, demo_boost(t0 - start)) : live_boost(&ok);
             if (ok) { last_tenths = tenths; last_ok_at = t0; }
             else if (last_ok_at && t0 - last_ok_at <= HOLD_MS) { tenths = last_tenths; ok = 1; }
@@ -1026,7 +1059,7 @@ int main(int argc, char **argv) {
             }
             if (hudpic_post() < 0) {
                 printf("Lost the HUD picture, reopening in 3 s\n");
-                hudpic_close();
+                pic_shut();
                 pic_open = 0;
                 pause_ms(KOMBI_RETRY_MS);
                 continue;
@@ -1038,7 +1071,7 @@ int main(int argc, char **argv) {
             }
             {
                 uint64_t spent = now_ms() - t0;
-                if (spent < TICK_MS) pause_ms((unsigned)(TICK_MS - spent));
+                if (spent < PIC_TICK_MS) pause_ms((unsigned)(PIC_TICK_MS - spent));
             }
             continue;
         }
@@ -1104,7 +1137,7 @@ int main(int argc, char **argv) {
 
     if (pic_open) {
         printf("Closing the HUD picture...\n");
-        hudpic_close();
+        pic_shut();
     }
     hud_gauge_free(gauge);
     if (kombi >= 0) {

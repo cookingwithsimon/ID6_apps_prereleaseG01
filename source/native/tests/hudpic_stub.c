@@ -1,4 +1,5 @@
-/* Host stand-in for hudpic.c: keeps the buffer in memory and, when HUDPIC_DUMP names a folder,
+/* Host stand-in for hudpic.c (the screen side only; hudpic_ric.c runs for real against the test
+ * cluster): keeps the buffer in memory and, when HUDPIC_DUMP names a folder,
  * writes it there as hudpic-NNN.ppm on every post that changed it (at most 200 files). */
 #include "hudpic.h"
 #include <stdio.h>
@@ -9,11 +10,6 @@ static uint32_t *buf, *last;
 static int W, H, dumps, opens;
 
 int hudpic_open(int w, int h) {
-#ifndef __linux__
-    (void)w; (void)h;
-    fprintf(stderr, "This build has no picture core (src/hudpic.c), so --picture cannot run here.\n");
-    return -1;
-#endif
     if (getenv("HUDPIC_FAIL")) return -1;
     W = w; H = h;
     buf = calloc((size_t)w * h, 4);

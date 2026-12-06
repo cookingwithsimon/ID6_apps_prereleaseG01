@@ -96,13 +96,22 @@ target_compile_definitions(engine-codes-qnx PRIVATE ENGINE_CODES_ONLY)
 id6_worker(gaugedeck-fileops fileops.c)
 
 # G01 head-up display: boost text and a bar picture over the cluster's guidance link (docs/RIC-G01.md).
-# --picture draws a big gauge (hud_gauge.c) into the HUD junction-view window through the picture
-# core hudpic.c (head-unit display 2 + layer manager). Until hudpic.c is in, the stub makes
-# --picture refuse to start on the car.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/hudpic.c")
-  set(HUDPIC_SOURCES src/hudpic.c)
-else()
-  set(HUDPIC_SOURCES tests/hudpic_stub.c)
-  message(STATUS "hud-boost-qnx: src/hudpic.c missing, --picture is disabled in this build")
-endif()
-id6_worker(hud-boost-qnx src/hud_boost.c src/hud_gauge.c ${HUDPIC_SOURCES})
+# --picture draws a big gauge (hud_gauge.c) into the HUD junction-view window: hudpic.c puts it on
+# the head unit's second display (QNX Screen + layer manager), hudpic_ric.c opens the window on the
+# cluster. The SDK's libscreen import stub lacks the window calls, so a link-only stub with the same
+# SONAME is made here (tools/make_link_stub.py).
+set(SCREEN_STUB "${CMAKE_BINARY_DIR}/libscreen-plus.so")
+add_custom_command(
+  OUTPUT "${SCREEN_STUB}"
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_link_stub.py"
+          "${CMAKE_C_COMPILER}" "${CMAKE_LINKER}" libscreen.so.1 "${SCREEN_STUB}"
+          screen_create_context screen_destroy_context screen_create_window screen_destroy_window
+          screen_set_window_property_iv screen_set_window_property_cv screen_get_window_property_pv
+          screen_create_window_buffers screen_get_buffer_property_iv screen_get_buffer_property_pv
+          screen_post_window
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_link_stub.py"
+  VERBATIM)
+add_custom_target(screen_stub DEPENDS "${SCREEN_STUB}")
+id6_worker(hud-boost-qnx src/hud_boost.c src/hud_gauge.c src/hudpic.c src/hudpic_ric.c)
+add_dependencies(hud-boost-qnx screen_stub)
+target_link_libraries(hud-boost-qnx PRIVATE "${SCREEN_STUB}")

@@ -31,7 +31,7 @@ build/mhd-maps: $(WORKER) | build
 build/engine-codes: $(WORKER) | build
 	$(HOST_LINK) -DENGINE_CODES_ONLY $(filter %.c,$^) -lm -o $@
 
-build/hud-boost: src/hud_boost.c src/hud_gauge.c tests/hudpic_stub.c src/hud_boost_frames.h src/hud_gauge.h src/hud_gauge_font.h src/hudpic.h src/diagnostic_lease.h | build
+build/hud-boost: src/hud_boost.c src/hud_gauge.c src/hudpic_ric.c tests/hudpic_stub.c src/hud_boost_frames.h src/hud_gauge.h src/hud_gauge_font.h src/hudpic.h src/hudpic_ric.h src/hudpic_ric_frames.h src/diagnostic_lease.h | build
 	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@
 
 build/hud-gauge-preview: tests/hud_gauge_preview.c src/hud_gauge.c src/hud_gauge.h src/hud_gauge_font.h | build

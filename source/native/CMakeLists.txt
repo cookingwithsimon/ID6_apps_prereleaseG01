@@ -96,4 +96,13 @@ target_compile_definitions(engine-codes-qnx PRIVATE ENGINE_CODES_ONLY)
 id6_worker(gaugedeck-fileops fileops.c)
 
 # G01 head-up display: boost text and a bar picture over the cluster's guidance link (docs/RIC-G01.md).
-id6_worker(hud-boost-qnx src/hud_boost.c)
+# --picture draws a big gauge (hud_gauge.c) into the HUD junction-view window through the picture
+# core hudpic.c (head-unit display 2 + layer manager). Until hudpic.c is in, the stub makes
+# --picture refuse to start on the car.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/hudpic.c")
+  set(HUDPIC_SOURCES src/hudpic.c)
+else()
+  set(HUDPIC_SOURCES tests/hudpic_stub.c)
+  message(STATUS "hud-boost-qnx: src/hudpic.c missing, --picture is disabled in this build")
+endif()
+id6_worker(hud-boost-qnx src/hud_boost.c src/hud_gauge.c ${HUDPIC_SOURCES})

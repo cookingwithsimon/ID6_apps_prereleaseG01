@@ -244,6 +244,63 @@ class HudBoostTest(unittest.TestCase):
         self.assertIn("BOOST 11.4 psi", texts)
         self.assertTrue(any(body[1] == 0x40 for body in reads))
 
+    def run_picture(self, *args, **kw):
+        dump = os.path.join(self.tmp.name, "pic")
+        os.makedirs(dump, exist_ok=True)
+        os.environ["HUDPIC_DUMP"] = dump
+        try:
+            out, frames, reads = self.run_worker("--picture", *args, **kw)
+        finally:
+            del os.environ["HUDPIC_DUMP"]
+        pics = sorted(Path(dump).glob("hudpic-*.ppm"))
+        return out, frames, reads, pics
+
+    @staticmethod
+    def pixel(path, x, y):
+        data = path.read_bytes()
+        head, _, rest = data.partition(b"\n")
+        w = int(head.split()[1])
+        i = (y * w + x) * 3
+        return rest[i:i + 3]
+
+    def test_picture_live_boost(self):
+        out, frames, reads, pics = self.run_picture("--seconds", "3")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(frames, [])                  # the picture core owns the cluster link
+        self.assertIn("hudpic: open 800x480 (1)", out.stdout)
+        self.assertIn("BOOST 11.4   psi  peak 11.4", out.stdout)
+        self.assertEqual(out.stdout.splitlines()[-2:], ["hudpic: close", "Done."])
+        self.assertTrue(pics)
+        # 11.4 psi on a -10..20 gauge: the arc is orange at 1 psi and still the dark track at 18 psi
+        self.assertEqual(self.pixel(pics[-1], 254, 71), b"\xff\x7a\x00")
+        self.assertEqual(self.pixel(pics[-1], 631, 388), b"\x30\x30\x30")
+        self.assertEqual(self.pixel(pics[-1], 5, 5), b"\0\0\0")       # opaque black around it
+        for body in reads:
+            self.assertEqual(body[:3], b"\xf4\x12\x22")
+
+    def test_picture_stands_aside(self):
+        global MODES
+        saved = MODES
+        MODES = [(1.5, 4), (4.5, 1), (99, 4)]      # COMFORT, then SPORT for 3 s, then COMFORT
+        try:
+            out, frames, reads, pics = self.run_picture("--auto", "--seconds", "7")
+        finally:
+            MODES = saved
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(frames, [])
+        lines = out.stdout.splitlines()
+        self.assertEqual(sum(1 for l in lines if l.startswith("hudpic: open")), 1, out.stdout)
+        self.assertIn("HUD picture closed (not a sport mode).", lines)
+        self.assertTrue(pics)
+
+    def test_picture_area(self):
+        out = subprocess.run([BIN, "--picture", "--area", "0,0,900,480", "--demo"], capture_output=True, text=True, timeout=5)
+        self.assertEqual(out.returncode, 2)
+        out = subprocess.run([BIN, "--picture", "--area", "500,300,300,180", "--demo", "--seconds", "1",
+                              "--no-nav-check"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("in 500,300 300x180", out.stdout)
+
     def test_watch_nav(self):
         log = fake_sloginfo(self.tmp.name, [(0, [NOISE] + ROUTE_START + ROUTE_END), (2, ROUTE_START), (2, ROUTE_END)])
         out = subprocess.run([BIN, "--watch-nav", "--sloginfo", log, "--seconds", "6"],

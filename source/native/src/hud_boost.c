@@ -19,6 +19,10 @@
  *
  *   hud-boost-qnx [--demo | --auto | --watch-mode | --watch-nav] [--seconds N] [--gateway IP] ...
  *
+ * --picture swaps the text line and small bar for a big boost gauge (hud_gauge.c) drawn into the
+ * junction-view window of the HUD through the picture core (hudpic.h: head-unit display 2, the
+ * layer manager and the junction-view frame). Everything else (boost, drive mode, nav) is shared.
+ *
  * No floating point and no run-time integer division (only shifts, products and constant
  * divisors), so it builds with the bmw-tools QNX SDK and runs on the NBT Evo's QNX 6.5. */
 #ifdef __linux__
@@ -28,6 +32,8 @@
 #endif
 #include "diagnostic_lease.h"
 #include "hud_boost_frames.h"
+#include "hud_gauge.h"
+#include "hudpic.h"
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
@@ -57,6 +63,8 @@
 #define ICON_H 33
 #define ICON_EDGE 4          /* outline thickness, ICON_H / 8 as in ric-pic.py */
 #define BAR_COLS (ICON_W - 2 * ICON_EDGE)
+#define PIC_W 800            /* the factory junction-view picture, head-unit display 2 */
+#define PIC_H 480
 
 enum { TICK_MS = 200, REFRESH_MS = 5000, KOMBI_TIMEOUT_MS = 1000, GW_TIMEOUT_MS = 500,
        GW_RETRY_MS = 3000, KOMBI_RETRY_MS = 3000, AMBIENT_EVERY_MS = 1000, AMBIENT_FRESH_MS = 2500,
@@ -835,6 +843,19 @@ static unsigned number(const char *s, unsigned lo, unsigned hi) {
     return (unsigned)n;
 }
 
+/* --area X,Y,W,H inside the 800x480 picture */
+static int parse_area(const char *s, int *a) {
+    int k;
+    for (k = 0; k < 4; ++k) {
+        char *end;
+        long v = strtol(s, &end, 10);
+        if (end == s || v < 0 || v > 800 || (k < 3 && *end != ',') || (k == 3 && *end)) return 0;
+        a[k] = (int)v;
+        s = end + 1;
+    }
+    return a[0] + a[2] <= PIC_W && a[1] + a[3] <= PIC_H && a[2] >= 64 && a[3] >= 48;
+}
+
 static void usage(void) {
     fputs("usage: hud-boost-qnx [--demo | --watch-mode | --auto] [--seconds N] [--gateway IP] [--start 1|2] [--max PSI]\n"
           "  --demo        made-up boost, no gateway reads\n"
@@ -849,6 +870,10 @@ static void usage(void) {
           "  --watch-nav   no HUD: print when the factory nav starts and stops guiding (from sloginfo)\n"
           "  --no-nav-check  do not watch the factory nav (by default the HUD is left to it while it guides)\n"
           "  --sloginfo P  the sloginfo program to run (default: sloginfo)\n"
+          "  --picture     a big boost gauge in the HUD junction-view window instead of the text line\n"
+          "  --area X,Y,W,H  where the gauge goes in the 800x480 picture (default 0,0,800,480)\n"
+          "  --min PSI     lowest value on the gauge, vacuum, as a negative number (default -10)\n"
+          "  --peak-hold S seconds the peak marker holds before it follows boost down (default 5)\n"
           "Ctrl+C sends the factory clear and stops.\n", stderr);
     exit(2);
 }
@@ -858,6 +883,11 @@ int main(int argc, char **argv) {
     unsigned kombi_port = KOMBI_PORT, seconds = 120, max_tenths = 200;
     int demo = 0, variant = 2, i, shown_cols = -1, watch = 0, auto_mode = 0, seconds_set = 0;
     int watch_nav_only = 0, nav_check = 1;
+    int picture = 0, area[4] = {0, 0, PIC_W, PIC_H}, min_tenths = -100, pic_open = 0;
+    int drawn = 0, drawn_tenths = 0, drawn_peak = 0, drawn_ok = 0, peak = -10000;
+    unsigned hold_ms = 5000;
+    uint64_t peak_at = 0;
+    struct hud_gauge *gauge = 0;
     char shown[48] = "";
     int last_tenths = 0;
     uint64_t start, end, last_sent = 0, last_print = 0, last_ok_at = 0;
@@ -877,6 +907,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--kombi-port") && i + 1 < argc) kombi_port = number(argv[++i], 1, 65535);
         else if (!strcmp(argv[i], "--start") && i + 1 < argc) variant = (int)number(argv[++i], 1, 2);
         else if (!strcmp(argv[i], "--max") && i + 1 < argc) max_tenths = number(argv[++i], 5, 60) * 10;
+        else if (!strcmp(argv[i], "--picture")) picture = 1;
+        else if (!strcmp(argv[i], "--area") && i + 1 < argc) { if (!parse_area(argv[++i], area)) usage(); }
+        else if (!strcmp(argv[i], "--min") && i + 1 < argc) {
+            long v = strtol(argv[++i], 0, 10);
+            if (v < -15 || v > 0) usage();
+            min_tenths = (int)v * 10;
+        }
+        else if (!strcmp(argv[i], "--peak-hold") && i + 1 < argc) hold_ms = number(argv[++i], 0, 60) * 1000;
         else usage();
     }
     if (auto_mode + watch + watch_nav_only > 1 || (watch_nav_only && demo)) usage();
@@ -906,12 +944,21 @@ int main(int argc, char **argv) {
     sigaction(SIGHUP, &sa, 0);
     signal(SIGPIPE, SIG_IGN);
 
+    if (picture) {
+        gauge = hud_gauge_new(area[0], area[1], area[2], area[3], min_tenths, (int)max_tenths);
+        if (!gauge) { fprintf(stderr, "Could not lay out the gauge in --area %d,%d,%d,%d\n", area[0], area[1], area[2], area[3]); return 2; }
+    }
     if (watch) {
         if (demo) usage();
         stop_at = seconds ? now_ms() + (uint64_t)seconds * 1000u : 0;
         printf("Gateway %s:%u\n", gw_ip, gw_port);
         return watch_mode();
     }
+    if (picture)
+        printf("HUD boost picture: %s, gauge %d to %u psi in %d,%d %dx%d, %s\n", demo ? "demo values" : "live",
+               min_tenths / 10, max_tenths / 10, area[0], area[1], area[2], area[3],
+               seconds ? "time limit set" : "until Ctrl+C");
+    else
     printf("HUD boost: %s, cluster %s:%u, start %d, bar full at %u psi, %s\n",
            demo ? "demo values" : "live", kombi_ip, kombi_port, variant, max_tenths / 10,
            seconds ? "time limit set" : "until Ctrl+C");
@@ -939,6 +986,11 @@ int main(int argc, char **argv) {
             if (!aside && nav < 0) aside = "factory nav not known";
             if (!aside && nav_check && nav_ended_at && t0 - nav_ended_at < NAV_RESUME_MS) aside = "factory nav just finished";
             if (aside) {
+                if (pic_open) {
+                    hudpic_close();              /* hand the window and the HUD back */
+                    pic_open = 0;
+                    printf("HUD picture closed (%s).\n", aside);
+                }
                 if (kombi >= 0) {
                     factory_clear();             /* hand the HUD back */
                     close(kombi);
@@ -948,6 +1000,47 @@ int main(int argc, char **argv) {
                 pause_ms(TICK_MS);
                 continue;
             }
+        }
+        if (picture) {
+            if (!pic_open) {
+                if (hudpic_open(PIC_W, PIC_H) < 0) {
+                    printf("Could not open the HUD picture, retrying in 3 s\n");
+                    pause_ms(KOMBI_RETRY_MS);
+                    continue;
+                }
+                pic_open = 1;
+                drawn = 0;
+                hud_gauge_clear(hudpic_buffer(), hudpic_stride(), PIC_W, PIC_H);
+                printf(auto_mode ? "HUD picture open (sport mode).\n" : "HUD picture open. Ctrl+C to stop.\n");
+            }
+            tenths = demo ? (ok = 1, demo_boost(t0 - start)) : live_boost(&ok);
+            if (ok) { last_tenths = tenths; last_ok_at = t0; }
+            else if (last_ok_at && t0 - last_ok_at <= HOLD_MS) { tenths = last_tenths; ok = 1; }
+            if (ok) {
+                if (tenths >= peak) { peak = tenths; peak_at = t0; }
+                else if (t0 - peak_at >= hold_ms) peak = tenths;   /* the hold ran out: follow boost */
+            }
+            if (!drawn || ok != drawn_ok || (ok && (tenths != drawn_tenths || peak != drawn_peak))) {
+                hud_gauge_draw(gauge, hudpic_buffer(), hudpic_stride(), tenths, peak, ok);
+                drawn = 1; drawn_ok = ok; drawn_tenths = tenths; drawn_peak = peak;
+            }
+            if (hudpic_post() < 0) {
+                printf("Lost the HUD picture, reopening in 3 s\n");
+                hudpic_close();
+                pic_open = 0;
+                pause_ms(KOMBI_RETRY_MS);
+                continue;
+            }
+            if (t0 - last_print >= 1000) {
+                if (ok) { tenths_text(tenths, num); tenths_text(peak, line); printf("  BOOST %-6s psi  peak %s\n", num, line); }
+                else printf("  BOOST -- psi\n");
+                last_print = t0;
+            }
+            {
+                uint64_t spent = now_ms() - t0;
+                if (spent < TICK_MS) pause_ms((unsigned)(TICK_MS - spent));
+            }
+            continue;
         }
         if (kombi < 0) {
             kombi = connect_tcp(kombi_ip, kombi_port);
@@ -1009,6 +1102,11 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (pic_open) {
+        printf("Closing the HUD picture...\n");
+        hudpic_close();
+    }
+    hud_gauge_free(gauge);
     if (kombi >= 0) {
         printf("Sending the factory clear...\n");
         factory_clear();

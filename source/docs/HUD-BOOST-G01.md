@@ -81,3 +81,27 @@ With the bmw-tools SDK, as for the other workers: the `hud-boost-qnx` target in
 - The nav stand-aside is tested here against Simon's logged lines but not yet on the car. Also not
   yet seen: whether arriving at a destination logs the same `attach EMPTY` line as cancelling.
 - Starting it automatically with the head unit comes next.
+
+## Big picture mode (`--picture`)
+
+The cluster shows the head unit's second display (800x480, the factory junction-view picture) inside
+the HUD's junction-view window once that window is opened over the guidance link. That was proved on
+Simon's car on 2026-12-06 with BMW's own test picture (window id string 1025, layer manager screen 1,
+`ric-jv3.py` frames). `--picture` uses it for boost:
+
+- `src/hud_gauge.c` draws a 270-degree boost arc (vacuum light blue, boost orange, the top 19% red),
+  ticks every psi, a white peak marker, the number, BOOST, psi and PEAK x.x into a plain 0xAARRGGBB
+  buffer. Opaque black around it: the HUD shows black as see-through, and an opaque picture covers
+  the nav's own junction-view window that stays on that display. Integer only, no run-time division.
+- `src/hud_gauge_font.h` holds the glyphs (DejaVu Sans Bold, 4-bit run-length), made by
+  `tools/make_hud_gauge_font.py`.
+- `src/hudpic.h` is the picture core's interface (open, buffer, stride, post, close). `src/hudpic.c`
+  comes from the maps work; until it is in, CMake builds `tests/hudpic_stub.c`, and `--picture`
+  refuses to start on the car.
+- Boost, `--auto`, the factory-nav stand-aside and the clean exit work as in the text mode; standing
+  aside closes the picture. `--area X,Y,W,H` places the gauge inside the 800x480 picture (default the
+  whole picture, until we know which part the HUD shows), `--min` sets the vacuum end (default -10),
+  `--peak-hold S` the peak hold (default 5 s).
+
+Host preview: `make build/hud-gauge-preview`, then
+`build/hud-gauge-preview OUT 800 480 0 0 800 480 -100 200 123:168 -45 --` writes one PPM per value.

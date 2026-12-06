@@ -102,3 +102,22 @@ id6_worker(road-jet-qnx src/road_jet_worker.c src/gauge_core.c ${DIAG_LINK_SOURC
 
 id6_plugin(BEAMer libBEAMer.so src/light_show.cpp)
 id6_worker(beamer-qnx src/beamer_worker.c src/gauge_core.c ${DIAG_LINK_SOURCES})
+
+# hud-pic draws through QNX Screen (docs/HUD-PICTURE-G01.md). The SDK's libscreen import list lacks
+# the window calls BMW's own programs use, so link against a stub that names them under the same
+# SONAME. Nothing private is linked and the stub never goes on the car.
+set(SCREEN_STUB "${CMAKE_BINARY_DIR}/libscreen-plus.so")
+add_custom_command(
+  OUTPUT "${SCREEN_STUB}"
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_link_stub.py"
+          "${CMAKE_C_COMPILER}" "${CMAKE_LINKER}" libscreen.so.1 "${SCREEN_STUB}"
+          screen_create_context screen_destroy_context screen_create_window screen_destroy_window
+          screen_set_window_property_iv screen_set_window_property_cv screen_get_window_property_pv
+          screen_create_window_buffers screen_get_buffer_property_iv screen_get_buffer_property_pv
+          screen_post_window
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_link_stub.py"
+  VERBATIM)
+add_custom_target(screen_stub DEPENDS "${SCREEN_STUB}")
+id6_worker(hud-pic-qnx src/hud_pic.c src/hudpic.c src/hudpic_ric.c)
+add_dependencies(hud-pic-qnx screen_stub)
+target_link_libraries(hud-pic-qnx PRIVATE "${SCREEN_STUB}")

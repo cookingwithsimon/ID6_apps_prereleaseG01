@@ -49,7 +49,20 @@ build/test-most: tests/test_most.c $(MOST) $(FAKE_DSI) $(MOST_HEADERS) | build
 build/test-diag-link: tests/test_diag_link.c $(CORE_LINK) $(MOST) tests/fake_most_env.c $(FAKE_DSI) $(HEADERS) $(MOST_HEADERS) | build
 	$(HOST_LINK) $(filter %.c,$^) -lm -o $@
 
-test: build/boostdeck-collector build/shift-deck build/mhd-maps build/engine-codes build/test-core build/test-most build/test-diag-link build/test-gateway build/bootmod3 build/exhaust-flap
+HUD_PIC = src/hud_pic.c src/hudpic.c src/hudpic_ric.c src/hudpic.h src/hudpic_ric.h src/hudpic_ric_frames.h
+
+# the preview build: the picture goes to a BMP file
+build/hud-pic: $(HUD_PIC) | build
+	$(CC) $(CFLAGS) -DHUDPIC_HOST -Isrc $(filter %.c,$^) -o $@
+
+# the car's own code path against a stand-in libscreen and layer manager tool
+build/hud-pic-fake-car: $(HUD_PIC) tests/fake_screen.c | build
+	$(CC) $(CFLAGS) -DHUDPIC_TEST_PATHS -Isrc $(filter %.c,$^) -o $@
+
+build/test-hudpic-reopen: tests/test_hudpic_reopen.c src/hudpic.c src/hudpic.h tests/fake_screen.c | build
+	$(CC) $(CFLAGS) -DHUDPIC_TEST_PATHS -Isrc $(filter %.c,$^) -o $@
+
+test: build/boostdeck-collector build/shift-deck build/mhd-maps build/engine-codes build/test-core build/test-most build/test-diag-link build/test-gateway build/bootmod3 build/exhaust-flap build/hud-pic build/hud-pic-fake-car build/test-hudpic-reopen
 	./build/test-core
 	./build/test-gateway
 	./build/test-most
@@ -57,3 +70,4 @@ test: build/boostdeck-collector build/shift-deck build/mhd-maps build/engine-cod
 	$(PYTHON) -B tests/test_drive_apps.py
 	$(PYTHON) -B tests/test_oneshot_most.py
 	$(PYTHON) -B tests/test_transport.py
+	$(PYTHON) -B tests/test_hud_pic.py
